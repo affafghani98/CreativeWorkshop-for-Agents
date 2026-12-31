@@ -1116,6 +1116,7 @@ class Cache(unittest.TestCase):
             s = system_with(state_dir=folder)
             run = s["pipeline"].run
             with mock.patch.object(s["runtime"], "session") as session:
+                session.return_value.folder = None
                 for outputs in ({}, {"image": {"path": FIXTURE}}):
                     session.return_value.call.return_value = {"outputs": outputs}
                     self.assertEqual(error_code(lambda: run("image.adjust.invert", [FIXTURE])), "step.failed")
@@ -1226,6 +1227,7 @@ class Cache(unittest.TestCase):
             settings = {"file": "one.csv", "extra_files": "Q1, Q2.csv"}
             env = {"workspace": folder}
             with mock.patch.object(system["runtime"], "session") as session:
+                session.return_value.folder = None
                 session.return_value.call.side_effect = attach
                 run = system["pipeline"].run
                 run(target, files, settings, constraints=env)
@@ -1255,6 +1257,7 @@ class Cache(unittest.TestCase):
             target, options = "document.pdf.merge", {"extra_pdfs": b}
             plan, run = s["pipeline"].plan, s["pipeline"].run
             with mock.patch.object(s["runtime"], "session") as session:
+                session.return_value.folder = None
                 session.return_value.call.side_effect = merge
                 results = run(target, [a, c], options)
                 self.assertEqual([x["_bookmark_titles"] for x in calls], [["Café au lait", "Q1, Q2"], ["Final", "Q1, Q2"]])
@@ -1278,6 +1281,7 @@ class Cache(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             s = system_with(state_dir=folder)
             with mock.patch.object(s["runtime"], "session") as session:
+                session.return_value.folder = None
                 session.return_value.call.side_effect = verify
                 for _ in range(2):
                     result = s["pipeline"].run("document.sign.verify", [pdf])[0]

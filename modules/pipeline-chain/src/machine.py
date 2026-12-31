@@ -290,6 +290,7 @@ class Pipeline:
                         path = self.store.put(path, kind or "Any")["path"]
                     resolved.append(path)
                 step["settings"][name] = resolved if name == "extra_files" else ",".join(resolved)
+                step.setdefault("setting_files", {})[name] = resolved
         return recipe, steps, outputs, refs, warnings
 
     def _inputs(self, recipe, files):

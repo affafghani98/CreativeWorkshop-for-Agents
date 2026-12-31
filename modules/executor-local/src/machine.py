@@ -1,7 +1,9 @@
 """executor@1: run one step on its chosen provider; cache by content; fall back on failure."""
 import hashlib
 import json
+import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -42,6 +44,31 @@ def _provider_outputs(step, result, workspace):
             raise ValueError(f"output {port!r} must be a file inside the step workspace")
         validated[port] = (path, out.get("props"))
     return validated
+
+
+def _place(folder, inputs, settings, setting_files):
+    """Put the files of a call in the tool's own folder, and point the inputs and settings there."""
+    placed = {}
+
+    def place(path):
+        if path not in placed:
+            source = os.path.realpath(path)
+            slot = os.path.join(folder, str(len(placed)))
+            os.makedirs(slot)
+            target = os.path.join(slot, os.path.basename(path))
+            try:
+                os.link(source, target)
+            except OSError:         # another disk, or a filesystem without links
+                shutil.copyfile(source, target)
+            placed[path] = target
+        return placed[path]
+
+    inputs = {port: {**given, "path": place(given["path"])} for port, given in inputs.items()}
+    settings = dict(settings)
+    for name, paths in setting_files.items():
+        moved = [place(path) for path in paths]
+        settings[name] = moved if isinstance(settings[name], list) else ",".join(moved)
+    return inputs, settings
 
 
 class Executor:
@@ -86,12 +113,24 @@ class Executor:
                     "upstream_version": step["impl"].get("upstream_version")}
         failures = []
         for impl in [step["impl"]] + step.get("fallbacks", []):
-            workspace = self.store.workspace()
+            call_folder = workspace = None
             try:
-                result = self._session(impl).call("invoke", {
+                session = self._session(impl)
+                given = {port: {"path": ref["path"], "format": ref["format"]} for port, ref in inputs.items()}
+                settings = step["settings"]
+                own = getattr(session, "folder", None)
+                if own:                 # this tool can read nothing outside its own folder
+                    call_folder = tempfile.mkdtemp(dir=own)
+                    workspace = os.path.join(call_folder, "out")
+                    os.makedirs(workspace)
+                    given, settings = _place(os.path.join(call_folder, "in"), given, settings,
+                                             step.get("setting_files", {}))
+                else:
+                    call_folder = workspace = self.store.workspace()
+                result = session.call("invoke", {
                     "capability": f"{step['block_id']}@{step['version'].split('.')[0]}",
-                    "inputs": {port: {"path": ref["path"], "format": ref["format"]} for port, ref in inputs.items()},
-                    "settings": step["settings"],
+                    "inputs": given,
+                    "settings": settings,
                     "output_dir": workspace,
                 })
                 validated = _provider_outputs(step, result, workspace)
@@ -113,7 +152,8 @@ class Executor:
                     if session:
                         session.close()
             finally:
-                shutil.rmtree(workspace, ignore_errors=True)
+                if call_folder:
+                    shutil.rmtree(call_folder, ignore_errors=True)
         last = failures[-1]["error"]
         exc = RuntimeError(last.get("message"))
         exc.error = {"code": last.get("code", "step.failed"), "message": last.get("message"),

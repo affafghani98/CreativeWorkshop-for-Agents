@@ -122,6 +122,8 @@ Windows:
 - **Clean protocol.** Only protocol messages go to stdout. Everything else goes to stderr.
 - **Same sandbox as `cw`.** Each tool runs in its own environment. Network blocking for
   `network: none` requires macOS with `sandbox-exec` available.
+  On Linux a tool can read only the files it is given; see the
+  [runtime notes](../../runtimes/runtime-venv/README.md#file-access).
 - **Tools stay invisible.** Results name utilities, not tools. Pass `explain: true` to also see
   which tool did each step, its version and licence.
 

@@ -11,7 +11,7 @@ we received it, keep you updated, and credit you in the advisory unless you'd ra
 
 ## Running tools locally
 
-- Only run providers and recipes you trust. A provider runs under your operating system account in a separate Python environment. It can access files available to that account. The runtime blocks network access for `network: none` only when macOS `sandbox-exec` is available.
+- Only run providers and recipes you trust. A provider runs under your operating system account in a separate Python environment. On Linux 5.19 or newer it can read only the files of the current call and what it needs to start. Elsewhere it can read every file available to that account. Set `CW_FILE_SANDBOX=require` to refuse to run tools where reading cannot be limited. The runtime blocks network access for `network: none` only when macOS `sandbox-exec` is available.
 - `CW_WORKSPACE` limits where the MCP server writes results. It can read inputs and recipe files outside that directory.
 - The content store under `.cw/` keeps copies of inputs and results, including decrypted files. Protect this directory like your original files.
 - The PDF encryption defaults are public examples. Supply your own passwords. CLI arguments may appear in shell history or process listings.

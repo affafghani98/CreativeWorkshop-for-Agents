@@ -2,7 +2,8 @@
 
 Isolation is what keeps providers independent: each has its own dependencies (no shared
 dependency tree), its own process (a crash affects nobody else), and no network when its
-manifest says `network: none` (enforced with macOS sandbox-exec when available).
+manifest says `network: none` (enforced with macOS sandbox-exec when available). On Linux a
+provider can read only the files it is given (limit_reads.py).
 
 Minimal-fetch provisioning (never clone full upstream history or unused files):
   - `requirements`: pinned PyPI packages installed into the provider's own venv.
@@ -14,6 +15,7 @@ Minimal-fetch provisioning (never clone full upstream history or unused files):
                     `<env>/files`. Downloads are kept by checksum, so upgrading a tool reuses them.
 """
 import contextlib
+import functools
 import glob
 import hashlib
 import json
@@ -43,6 +45,48 @@ _WIN_KEEP_ENV = (
     "HOMEDRIVE", "HOMEPATH", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
     "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
 )
+# What programs need to start and to draw text. No folder here holds personal files.
+_SYSTEM_FILES = (
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/nix/store", "/proc", "/sys/devices", "/sys/fs/cgroup",
+    "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
+    "/etc/alternatives", "/etc/fonts", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+    "/etc/localtime", "/etc/mime.types", "/etc/ssl/certs", "/etc/ssl/openssl.cnf",
+    "/var/cache/fontconfig",
+)
+_LIMIT_READS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "limit_reads.py")
+
+
+@functools.cache
+def _can_limit_reads():
+    """Containers and some systems forbid it, so try it instead of guessing from versions."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return subprocess.run([sys.executable, "-I", _LIMIT_READS, "--check"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _limits_reads(name):
+    """Whether to limit what this provider can read, following CW_FILE_SANDBOX."""
+    mode = os.environ.get("CW_FILE_SANDBOX") or "auto"
+    if mode not in ("auto", "require", "off"):
+        raise _error("runtime.invalid-sandbox", "CW_FILE_SANDBOX must be auto, require or off",
+                     "unset it to limit what tools can read wherever this system can")
+    if mode == "off":
+        return False
+    if mode == "require" and not _can_limit_reads():
+        raise _error("runtime.no-sandbox", f"cannot limit which files {name} can read on this system",
+                     "use Linux 5.19 or newer with Landlock, or unset CW_FILE_SANDBOX to run without the limit")
+    return _can_limit_reads()
+
+
+def _readable(env, python, provider_dir, folder):
+    """The files and folders a provider may read, besides the files of a call, which are placed in `folder`."""
+    base = os.path.dirname(os.path.dirname(os.path.realpath(python)))      # the Python behind the environment
+    return [folder, provider_dir, env, os.path.dirname(os.path.dirname(python)),
+            *(os.path.join(base, name) for name in ("bin", "lib", "lib64", "share")), *_SYSTEM_FILES]
 
 
 def _platform_key():
@@ -233,6 +277,7 @@ class VenvRuntime:
         self.envs = os.path.join(state_dir, "envs")
         self.logs = os.path.join(state_dir, "logs")
         self.downloads = os.path.join(state_dir, "downloads")
+        self.work = os.path.join(state_dir, "work")
         os.makedirs(self.envs, exist_ok=True)
         os.makedirs(self.logs, exist_ok=True)
 
@@ -358,8 +403,9 @@ class VenvRuntime:
         except ValueError:
             raise _error("runtime.invalid-timeout", "CW_PROVIDER_TIMEOUT must be a non-negative integer",
                          "set the limit in seconds or use 0 to disable it")
-        env = self.ensure(provider)
         manifest = provider["manifest"]
+        limited = _limits_reads(manifest["machine"])        # before setup: a refusal should not cost a download
+        env = self.ensure(provider)
         command = [_python(env), "-I", "-X", "utf8", os.path.join(provider["dir"], _safe_relpath(manifest["entry"]))]
         sandboxed = (
             os.name != "nt"
@@ -379,6 +425,16 @@ class VenvRuntime:
         files_dir = os.path.join(env, "files")
         if os.path.isdir(files_dir):
             proc_env["CW_FILES_DIR"] = files_dir
+        folder = None
+        if limited:
+            os.makedirs(self.work, exist_ok=True)
+            folder = tempfile.mkdtemp(dir=self.work, prefix="tool-")
+            home, tmp = os.path.join(env, "home"), os.path.join(folder, "tmp")
+            os.makedirs(home, exist_ok=True)        # caches, such as the font list, stay between runs
+            os.makedirs(tmp)
+            proc_env.update(HOME=home, TMPDIR=tmp, USER="cw")        # libraries ask for a user name; /etc/passwd stays closed
+            command = [sys.executable, "-I", _LIMIT_READS,
+                       *_readable(env, _python(env), provider["dir"], folder), "--", *command]
         log = open(os.path.join(self.logs, f"{manifest['machine']}.log"), "a", encoding="utf-8")
         try:
             process, job = _spawn_process(
@@ -388,14 +444,21 @@ class VenvRuntime:
             )
         except BaseException:
             log.close()
+            _remove(folder)
             raise
         try:
             watch, watcher = _watch_parent_death(process)
         except OSError:
             _kill_tool(process)
             log.close()
+            _remove(folder)
             raise
-        return Session(manifest["machine"], process, log, bool(sandboxed), timeout, job, watch, watcher)
+        return Session(manifest["machine"], process, log, bool(sandboxed), timeout, job, watch, watcher, folder)
+
+
+def _remove(folder):
+    if folder:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _kill_tool(process):
@@ -428,13 +491,15 @@ def _watch_parent_death(process):
 
 
 class Session:
-    def __init__(self, name, process, log, sandboxed, timeout, job=None, watch=None, watcher=None):
+    def __init__(self, name, process, log, sandboxed, timeout, job=None, watch=None, watcher=None,
+                 folder=None):
         self.name, self.process, self.log, self.sandboxed = name, process, log, sandboxed
         self._job = job
         self.next_id = 0
         self.timeout = timeout
         self.watch = watch
         self.watcher = watcher
+        self.folder = folder        # the only place for the files of a call, or None if the tool can read them anywhere
 
     def _stop(self):
         if os.name == "nt":
@@ -549,6 +614,7 @@ class Session:
                     self.watcher.kill()
                     self.watcher.wait()
                 self.watcher = None
+            _remove(self.folder)
 
 
 _WIN_CREATE_SUSPENDED = 0x00000004
