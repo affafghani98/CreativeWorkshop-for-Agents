@@ -34,12 +34,16 @@ _VIDEO_EXTS = {"mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "ts"}
 # or "how long: 12.50", so a word that is also ordinary English needs the shape of a record around it.
 _POSITION = re.compile(rb"""(?isx)
     \b (latitude | longt?itude) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,}    # DJI [latitude: 1.23]
-    | (\b|(?<=\x00.)) lat ["']? \s* [:=] \s* ["']? [-+]? \d{1,2}\.\d{2,} [^\x00]{0,40}? \b (lon|lng|long) ["']? \s* [:=] \s* ["']? [-+]? \d{1,3}\.\d{2,}    # Yuneec
+    | (\b|(?<=\x00.)) (lat|lon|lng|long) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{4,}    # Yuneec Lat:1.2345
+    | (\b|(?<=\x00.)) lat ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,2}\.\d{2,} [^\x00]{0,40}? \b (lon|lng|long) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,}    # both names, less precise
+    | (\b|(?<=\x00.)) (lon|lng|long) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,} [^\x00]{0,40}? \b lat ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,2}\.\d{2,}
     | GPS \s* [(:] \s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,} \s*(\xc2?\xb0)?\s* [NSEW]? \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # older DJI, Autel
-    | (?-i:HOME) \s* \( \s* ([NSEW]\s*:\s*\d{1,3}\.\d{2,} | [-+]?\d{1,3}\.\d{3,}) \s*,\s* ([NSEW]\s*:\s*)? [-+]?\d{1,3}\.\d{2,}    # where it took off
+    | (?-i:HOME) \s* \( \s* ([NSEW]\s*:?\s*\d{1,3}\.\d{2,} | \d{1,3}\.\d{2,}\s*(\xc2?\xb0)?\s*[NSEW] | [-+]?\d{1,3}\.\d{3,}) \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # where it took off
     | \d{3,4}\.\d+ , [NS] , \d{3,5}\.\d+ , [EW]    # NMEA, as in $GPRMC
     | (?-i:[NS]) :?\s* \d{1,2}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[EW]) :?\s* \d{1,3}\.\d{3,}    # dashcams, N1.234-W1.234
+    | (?-i:[EW]) :?\s* \d{1,3}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[NS]) :?\s* \d{1,2}\.\d{3,}
     | \d{1,2}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[NS]) [-,;\s]+ \d{1,3}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[EW]) \b    # 1.234 N, 1.234 W
+    | \d{1,3}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[EW]) [-,;\s]+ \d{1,2}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[NS]) \b
     | [-+]\d\d\.\d{3,} [-+]\d{3}\.\d{3,}    # ISO 6709
     | \x00.(?-i:PNDM)    # Garmin, in binary after the length of the record
 """)
@@ -289,8 +293,11 @@ def _has_position(f, ranges):
         while start < end and (data := f.read(min(1 << 20, end - start))):
             start += len(data)
             data = tail + data
-            if _POSITION.search(data) or _POSITION.search(data.replace(b"\0", b"")):
-                return True
+            for text in (data, data.replace(b"\0", b"")):
+                # A whole video can be read here, so look closely only around numbers.
+                for hint in re.finditer(rb"\d\.\d|PNDM", text):
+                    if _POSITION.search(text[max(0, hint.start() - 128):hint.end() + 128]):
+                        return True
             tail = data[-256:]  # coordinates can cross two reads
     return False
 

@@ -675,11 +675,19 @@ class TestPiexifAdapter(unittest.TestCase):
             ("older DJI", "F/2.8, SS 206.14, ISO 100, EV 0, GPS (98.7654, 12.3456, 15), D 24.26m, H 6.00m"),
             ("Autel", "HOME(W: 98.765432, N: 12.345678) 2026-06-01 10:28:07\nGPS(W: 98.765432, N: 12.345678, 2371.76m)"),
             ("Yuneec", "Lat:12.345678 Lon:98.765432 Alt:20.1 m"),
+            ("longitude first", "Lon:98.765432 Lat:12.345678 Alt:20.1 m"),
+            ("longitude first, low precision", "Lon: 98.77, Lat: 12.35"),
+            ("latitude first, low precision", "Lat: 12.35, Long: 98.77"),
+            ("letters in the fields", "Lat: N 12.35 Lon: W 98.77"),
+            ("one field", "Lon:98.765432"),
             ("take-off point", "HOME(98.7654,-12.3456) 2026-06-01 10:28:07"),
+            ("take-off point, low precision", "HOME(98.77 W, 12.35 N)"),
             ("long caption", "Lat:12.345678 Lon:98.765432".ljust(ord("A"))),
             ("letters after the numbers", "GPS: 12.3456 N, 98.7654 W"),
             ("degrees", "GPS: 12.3456° N, 98.7654° W"),
             ("without a name", "12.3456 N, 98.7654 W"),
+            ("without a name, longitude first", "98.7654 W, 12.3456 N"),
+            ("letters first, longitude first", "W98.7654 N12.3456"),
             ("low precision", "GPS: 12.35, 98.77"),
             ("low precision with letters", "GPS (12.35 N, 98.77 W)"),
             ("NMEA", "$GPRMC,082138,A,1230.6683,N,09841.9749,W,012.5,87.86,050226,,,A"),
@@ -704,7 +712,7 @@ class TestPiexifAdapter(unittest.TestCase):
                     self.assertEqual(len(props["warnings"]), 1)
 
     def test_strip_keeps_ordinary_captions(self):
-        for line in ("Tickets home: 12.50, 14.75", "TICKETS HOME (12.50, 14.75)", "How long: 12.50 minutes", "Flat: 3.25, long: 12.50",
+        for line in ("Tickets home: 12.50, 14.75", "TICKETS HOME (12.50, 14.75)", "How long: 12.50 minutes", "Flat: 3.25, long: 12.50", "How long: 12.50, flat: 3.25",
                      "We lost GPS at home: 3.50 to go.", "Latitude: unknown", "N, S, E, W", "+12.5 -100.25", "Laps: 12.345 s, 13.456 s",
                      "Call 555.1234, N", "Ärger, 日本"):
             for ext in ("mp4", "mov"):
