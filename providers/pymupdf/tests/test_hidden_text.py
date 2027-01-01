@@ -140,6 +140,10 @@ class HiddenTextTests(unittest.TestCase):
         def in_a_bitmap_font(page):
             bitmap_font(page, shade=0.95)
 
+        def framed(page, fill=None):
+            bitmap_font(page, shade=0.95)
+            page.draw_rect((60, 220, 300, 260), color=BLACK, fill=fill)
+
         def both(*draws):
             return lambda page: [draw(page) for draw in draws]
 
@@ -150,6 +154,8 @@ class HiddenTextTests(unittest.TestCase):
                 ("beside a covered word", beside_a_covered_word, [("low-contrast", "Draft"), ("covered", "Paid")]),
                 ("white on a dark box", on_a_dark_box, [("low-contrast", "Draft")]),
                 ("in a bitmap font", in_a_bitmap_font, [("low-contrast", "aaaa")]),
+                ("framed bitmap letters", framed, [("low-contrast", "aaaa")]),
+                ("covered bitmap letters", lambda page: framed(page, WHITE), [("covered", "aaaa")]),
                 ("faint under a box", both(faint, box(1)), [("covered", "Draft")]),
                 ("faint under a light veil", both(faint, box(0.2)), [("low-contrast", "Draft")]),
                 ("black under a box that is almost solid", both(black, box(0.95)), [("covered", "Draft")])):

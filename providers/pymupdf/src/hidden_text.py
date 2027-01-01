@@ -80,6 +80,7 @@ class _Page:
         self.changed = ImageChops.lighter(ImageChops.lighter(red, green), blue)
         self.gray = self.bare.convert("L")
         self.drawn = [(kind, fitz.Rect(box)) for kind, box in page.get_bboxlog()]     # in the order of a span's seqno
+        self.page, self.frames = page, None
         self.pictures = [fitz.Rect(image["bbox"]) for image in page.get_image_info()]
 
     def _dots(self, box):
@@ -121,7 +122,23 @@ class _Page:
         return "low-contrast"
 
     def _has_something_on_it(self, point, span):
-        return any("text" not in kind and box.contains(point) for kind, box in self.drawn[span["seqno"] + 1:])
+        for index in range(span["seqno"] + 1, len(self.drawn)):
+            kind, box = self.drawn[index]
+            if "text" in kind or not box.contains(point):
+                continue
+            if kind == "stroke-path":
+                # A frame's bounding box includes its empty middle. Only inspect paths on a possible overlap.
+                if self.frames is None:
+                    self.frames = {}
+                    for path in self.page.get_cdrawings():
+                        items = path["items"]
+                        if path["type"] == "s" and len(items) == 1 and items[0][0] == "re":
+                            r = path["width"] / 2
+                            self.frames[path["seqno"]] = fitz.Rect(items[0][1]) + (r, r, -r, -r)
+                if index in self.frames and self.frames[index].contains(point):
+                    continue
+            return True
+        return False
 
     def _ink_height(self, box):
         ink = self.changed.crop(self._dots(box)).point(lambda value: 255 if value >= SEEN else 0).getbbox()
