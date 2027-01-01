@@ -680,6 +680,7 @@ class TestPiexifAdapter(unittest.TestCase):
             ("latitude first, low precision", "Lat: 12.35, Long: 98.77"),
             ("letters in the fields", "Lat: N 12.35 Lon: W 98.77"),
             ("one field", "Lon:98.765432"),
+            ("one field with a direction", "Long: 98.7654 W"),
             ("take-off point", "HOME(98.7654,-12.3456) 2026-06-01 10:28:07"),
             ("take-off point, low precision", "HOME(98.77 W, 12.35 N)"),
             ("long caption", "Lat:12.345678 Lon:98.765432".ljust(ord("A"))),
@@ -712,7 +713,8 @@ class TestPiexifAdapter(unittest.TestCase):
                     self.assertEqual(len(props["warnings"]), 1)
 
     def test_strip_keeps_ordinary_captions(self):
-        for line in ("Tickets home: 12.50, 14.75", "TICKETS HOME (12.50, 14.75)", "How long: 12.50 minutes", "Flat: 3.25, long: 12.50", "How long: 12.50, flat: 3.25",
+        for line in ("Tickets home: 12.50, 14.75", "TICKETS HOME (12.50, 14.75)", "How long: 12.50 minutes", "How long: 12.3456 seconds", "TICKETS HOME (12.5000, 14.7500)", "LAPS 12.3456, E 13.4567",
+                     "Flat: 3.25, long: 12.50", "How long: 12.50, flat: 3.25",
                      "We lost GPS at home: 3.50 to go.", "Latitude: unknown", "N, S, E, W", "+12.5 -100.25", "Laps: 12.345 s, 13.456 s",
                      "Call 555.1234, N", "Ärger, 日本"):
             for ext in ("mp4", "mov"):

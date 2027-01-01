@@ -34,14 +34,15 @@ _VIDEO_EXTS = {"mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "ts"}
 # or "how long: 12.50", so a word that is also ordinary English needs the shape of a record around it.
 _POSITION = re.compile(rb"""(?isx)
     \b (latitude | longt?itude) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,}    # DJI [latitude: 1.23]
-    | (\b|(?<=\x00.)) (lat|lon|lng|long) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{4,}    # Yuneec Lat:1.2345
+    | (\b|(?<=\x00.)) (lat|lon|lng) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{4,}    # Yuneec Lat:1.2345
+    | (\b|(?<=\x00.)) long ["']? \s* [:=] \s* ["']? ((?-i:[EW]) \s* \d{1,3}\.\d{3,} | \d{1,3}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[EW]) \b)    # "long" needs a direction
     | (\b|(?<=\x00.)) lat ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,2}\.\d{2,} [^\x00]{0,40}? \b (lon|lng|long) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,}    # both names, less precise
     | (\b|(?<=\x00.)) (lon|lng|long) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,} [^\x00]{0,40}? \b lat ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,2}\.\d{2,}
     | GPS \s* [(:] \s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,} \s*(\xc2?\xb0)?\s* [NSEW]? \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # older DJI, Autel
-    | (?-i:HOME) \s* \( \s* ([NSEW]\s*:?\s*\d{1,3}\.\d{2,} | \d{1,3}\.\d{2,}\s*(\xc2?\xb0)?\s*[NSEW] | [-+]?\d{1,3}\.\d{3,}) \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # where it took off
+    | (?<![a-z]\s) (?-i:HOME) \( \s* ([NSEW]\s*:?\s*\d{1,3}\.\d{2,} | \d{1,3}\.\d{2,}\s*(\xc2?\xb0)?\s*[NSEW] | [-+]?\d{1,3}\.\d{3,}) \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # where it took off
     | \d{3,4}\.\d+ , [NS] , \d{3,5}\.\d+ , [EW]    # NMEA, as in $GPRMC
-    | (?-i:[NS]) :?\s* \d{1,2}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[EW]) :?\s* \d{1,3}\.\d{3,}    # dashcams, N1.234-W1.234
-    | (?-i:[EW]) :?\s* \d{1,3}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[NS]) :?\s* \d{1,2}\.\d{3,}
+    | (\b|(?<=\x00.)) (?-i:[NS]) :?\s* \d{1,2}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[EW]) :?\s* \d{1,3}\.\d{3,}    # dashcams, N1.234-W1.234
+    | (\b|(?<=\x00.)) (?-i:[EW]) :?\s* \d{1,3}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[NS]) :?\s* \d{1,2}\.\d{3,}
     | \d{1,2}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[NS]) [-,;\s]+ \d{1,3}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[EW]) \b    # 1.234 N, 1.234 W
     | \d{1,3}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[EW]) [-,;\s]+ \d{1,2}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[NS]) \b
     | [-+]\d\d\.\d{3,} [-+]\d{3}\.\d{3,}    # ISO 6709
