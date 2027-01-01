@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import wave
 import zlib
+from fractions import Fraction
 from pathlib import Path
 
 import av
@@ -637,6 +638,85 @@ class TestPiexifAdapter(unittest.TestCase):
                 for text in (b"40.6892", b"Jane Roe", b"DATE"):
                     self.assertIn(text, before)
                     self.assertNotIn(text, after)
+
+    def captioned(self, name, lines, options=None):
+        """A video with a caption track, one line per second."""
+        path = os.path.join(self.tmp.name, name)
+        with av.open(path, "w", options=options or {}) as media:
+            video = media.add_stream("mpeg4", rate=1)
+            video.width = video.height = 64
+            text = media.add_stream("mov_text")
+            text.codec_context.subtitle_header = b"[Script Info]\n"
+            text.time_base = Fraction(1, 1000)
+            for i, line in enumerate(lines):
+                for packet in video.encode(av.VideoFrame(64, 64, "yuv420p")):
+                    media.mux(packet)
+                line = line if isinstance(line, bytes) else line.encode()
+                packet = av.Packet(struct.pack(">H", len(line)) + line)
+                packet.stream, packet.time_base = text, text.time_base
+                packet.pts = packet.dts = i * 1000
+                packet.duration = 1000
+                media.mux(packet)
+            for packet in video.encode():
+                media.mux(packet)
+        return path
+
+    def packets(self, path):
+        with av.open(path) as media:
+            found = [(p.stream.type, p.pts, bytes(p)) for p in media.demux() if p.size]
+        return ([p for p in found if p[0] == "video"], [p for p in found if p[0] == "subtitle"])
+
+    def test_strip_removes_captions_that_record_the_position(self):
+        for label, line in (
+            ("DJI", '<font size="28">[iso: 100] [latitude: 12.345678] [longitude: 98.765432] [rel_alt: 20.1] </font>'),
+            ("DJI, misspelled", "[latitude : 12.345678] [longtitude : 98.765432]"),
+            ("older DJI", "F/2.8, SS 206.14, ISO 100, EV 0, GPS (98.7654, 12.3456, 15), D 24.26m, H 6.00m"),
+            ("Autel", "HOME(W: 98.765432, N: 12.345678) 2026-06-01 10:28:07\nGPS(W: 98.765432, N: 12.345678, 2371.76m)"),
+            ("Yuneec", "Lat:12.345678 Lon:98.765432 Alt:20.1 m"),
+            ("NMEA", "$GPRMC,082138,A,1230.6683,N,09841.9749,W,012.5,87.86,050226,,,A"),
+            ("dashcam", "$G:2026-06-01 10:28:07-N12.345678-W98.765432-S12"),
+            ("ISO 6709", "+12.3456+098.7654/"),
+            ("UTF-16", "\ufeff[latitude: 12.345678] [longitude: 98.765432]".encode("utf-16-be")),
+            ("Garmin", b"\0\x18PNDM" + bytes(18) + b"12.34"),
+        ):
+            for ext in ("mp4", "mov"):
+                with self.subTest(label=label, ext=ext):
+                    # The drone has no position yet in the first line.
+                    src = self.captioned(f"clip.{ext}", ["waiting for satellites", line])
+                    stripped, _, props = adapter._strip_metadata(src, self.tmp.name, True, True)
+                    (video, before), (kept, after) = self.packets(src), self.packets(stripped)
+                    self.assertTrue(any(line[-5:] in data if isinstance(line, bytes) else line.encode() in data for _, _, data in before))
+                    self.assertEqual(kept, video)
+                    self.assertEqual(after, [])
+                    data = Path(stripped).read_bytes()
+                    self.assertEqual(len(data), os.path.getsize(src))
+                    self.assertNotIn(b"satellites", data)
+                    self.assertNotIn(line if isinstance(line, bytes) else line.encode(), data)
+                    self.assertEqual(len(props["warnings"]), 1)
+
+    def test_strip_keeps_ordinary_captions(self):
+        src = self.captioned("film.mp4", [
+            "We lost GPS at home: 3.50 to go.", "Latitude: unknown. Flat: 2.75", "N, S, E, W", "+12.5 -100.25", "Call 555.1234, N", "Ärger, 日本"])
+        stripped, _, props = adapter._strip_metadata(src, self.tmp.name, True, True)
+        self.assertEqual(self.packets(stripped), self.packets(src))
+        self.assertNotIn("warnings", props)
+
+    def test_strip_finds_a_position_that_crosses_two_reads(self):
+        place = b"[latitude: 12.345678]"
+        for before in range((1 << 20) - len(place), (1 << 20) + 1):
+            data = io.BytesIO(bytes(before) + place)
+            self.assertTrue(adapter._has_position(data, [(0, before + len(place))]), before)
+        self.assertFalse(adapter._has_position(data, [(0, before)]))
+
+    def test_strip_refuses_a_fragmented_video_only_when_its_captions_record_the_position(self):
+        fragments = {"movflags": "frag_keyframe+empty_moov"}
+        film = self.captioned("film.mp4", ["Hello", "Goodbye"], fragments)
+        self.assertIn(b"moof", Path(film).read_bytes())
+        stripped, _, _ = adapter._strip_metadata(film, self.tmp.name, True, True)
+        self.assertEqual(self.packets(stripped), self.packets(film))
+        drone = self.captioned("drone.mp4", ["Hello", "GPS (98.7654, 12.3456, 15)"], fragments)
+        with self.assertRaisesRegex(ValueError, "fragments"):
+            adapter._strip_metadata(drone, self.tmp.name, True, True)
 
     def test_strip_refuses_videos_it_cannot_clean(self):
         broken = os.path.join(self.tmp.name, "broken.mp4")
