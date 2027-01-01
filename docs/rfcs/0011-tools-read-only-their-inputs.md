@@ -30,11 +30,26 @@ Everything else is refused, including the home folder, other projects and the re
 
 One process serves many calls, and its limit cannot be widened later. So each process gets one private folder when it starts:
 
-1. Before a call, the executor places the input files in that folder, as hard links, or as copies when a link is not possible.
+1. Before a call, the executor copies the input files to that folder.
 2. The tool receives those paths. Its output folder and temporary folder are inside the private folder too.
 3. After the call, the files are removed, so the next call cannot read them.
 
+Files are always copied and never linked. With a hard link, a tool that changes its input also changes the stored file, and later runs would use the changed file. With copies the outcome is the same on every disk.
+
 Some utilities take a file as a setting, such as `mask_path`, `lut_path`, `reference` or `extra_images`. The pipeline already finds these files. It passes the list on, and they are placed in the folder in the same way.
+
+**When a call is cancelled or cleanup fails**
+
+A tool process is only used again after its last call ended normally and the files of that call are gone. In every other case the process is stopped, and the next call starts a new one with a new, empty folder. The new process cannot read the old folder.
+
+| What happens | The call | The tool process | The files of the call |
+|---|---|---|---|
+| The call succeeds or the tool reports an error | returns the result or the error | stays for the next call | removed |
+| The call is cancelled | no result is stored | stopped | removed |
+| The tool crashes or runs out of time | returns an error, as today | stopped, as today | removed |
+| The files cannot be removed | keeps its result, which is already stored | stopped | tried once more when the process ends. What is still left stays in `.cw/work`, where no later tool can read it. |
+
+A tool that changes its inputs changes only its own copies, so the original and the stored files stay as they were. Temporary files that a tool itself leaves behind are removed when its process ends.
 
 **How it is enforced**
 
@@ -55,7 +70,8 @@ Some utilities take a file as a setting, such as `mask_path`, `lut_path`, `refer
 - Files in the allowed system folders stay readable. The limit covers the contents of files and lists of folders. A tool can still find out whether a path exists.
 - Network settings of the system are not readable, so a tool cannot look up web addresses. All tools here declare `network: none`.
 - Graphics cards and shared memory (`/dev/shm`) are closed too. All tools here run on the processor and none needs them. A future GPU tool would need its device added to the list.
-- A file named in a setting, such as the private key for `media.provenance.sign`, is linked into the private folder for the length of the call. If the disk does not allow links it is copied there, and removed after the call.
+- A file named in a setting, such as the private key for `media.provenance.sign`, is copied to the private folder and removed after the call.
+- Copying takes time and space: about one second per GiB in my test. The store already copies every new input and result once.
 - This proposal limits reading only. Limiting where a tool can write can follow in the same way.
 - [#1000](https://github.com/imagine-art/CreativeWorkshop-for-Agents/pull/1000) blocks the network on Linux and changes the same part of the runtime. The two are independent and can be used together.
 - [#1303](https://github.com/imagine-art/CreativeWorkshop-for-Agents/pull/1303) stores a 3D model together with the files it links to. If both are accepted, the executor places those files next to the model.
@@ -64,6 +80,7 @@ Some utilities take a file as a setting, such as `mask_path`, `lut_path`, `refer
 
 - **Keep fixing each adapter.** Still useful, because an adapter can explain what is wrong with the file. But one missed case is enough, and there are more than 60 tools.
 - **Allow the whole store.** Simpler, but a tool could read every earlier input and result, including decrypted files.
+- **Link the files and copy only when that fails.** Faster for large files, but a tool could then change stored files on one disk and not on another.
 - **Start a new process for every call.** The limit could then name the exact files, but tools that load a model would load it again each time.
 - **`bwrap` or containers on Linux.** Both can hide files, but `bwrap` is an extra program and needs user namespaces, which some systems forbid. Containers are a separate runtime.
 - **AppContainer on Windows.** It can limit reads, but it needs permission changes on every folder a tool uses. That deserves its own proposal.
@@ -72,6 +89,8 @@ Some utilities take a file as a setting, such as `mask_path`, `lut_path`, `refer
 
 - On Linux, a test tool cannot read a file in the home folder, a file in another project or another object in the store. A program started by the tool cannot either.
 - In a second call to the same process, the tool cannot read the input of the first call.
+- Cancel a call that has several input files and overwrites them, then run a second call. The second call finds only its own files, and the original and stored files are unchanged.
+- When the files of a call cannot be removed, the call keeps its result, and the next call cannot read those files.
 - A link inside an input that leads to a file outside the folder is refused.
 - Files given through settings still work, one at a time and as a list.
 - The conformance suite, which runs every tool through the engine, passes with the limit on.
