@@ -1,4 +1,5 @@
 """executor@1: run one step on its chosen provider; cache by content; fall back on failure."""
+import contextlib
 import hashlib
 import json
 import os
@@ -47,19 +48,18 @@ def _provider_outputs(step, result, workspace):
 
 
 def _place(folder, inputs, settings, setting_files):
-    """Put the files of a call in the tool's own folder, and point the inputs and settings there."""
+    """Copy the files of a call to the tool's own folder, and point the inputs and settings there.
+
+    A hard link would be faster, but a tool that changes its input would then change the stored file too.
+    """
     placed = {}
 
     def place(path):
         if path not in placed:
-            source = os.path.realpath(path)
             slot = os.path.join(folder, str(len(placed)))
             os.makedirs(slot)
             target = os.path.join(slot, os.path.basename(path))
-            try:
-                os.link(source, target)
-            except OSError:         # another disk, or a filesystem without links
-                shutil.copyfile(source, target)
+            shutil.copyfile(path, target)
             placed[path] = target
         return placed[path]
 
@@ -113,7 +113,7 @@ class Executor:
                     "upstream_version": step["impl"].get("upstream_version")}
         failures = []
         for impl in [step["impl"]] + step.get("fallbacks", []):
-            call_folder = workspace = None
+            call_folder = workspace = own = None
             try:
                 session = self._session(impl)
                 given = {port: {"path": ref["path"], "format": ref["format"]} for port, ref in inputs.items()}
@@ -148,12 +148,16 @@ class Executor:
             except Exception as exc:  # try the next implementation
                 failures.append({"provider": impl["machine"], "error": getattr(exc, "error", {"message": str(exc)})})
                 if failures[-1]["error"].get("code") in ("runtime.crashed", "runtime.timeout"):
-                    session = self.sessions.pop(impl["machine"], None)  # that process is gone; start a new one next time
-                    if session:
-                        session.close()
+                    self._end_session(impl)     # that process is gone; start a new one next time
+            except BaseException:               # cancelled: the tool may have been stopped halfway
+                self._end_session(impl)
+                raise
             finally:
                 if call_folder:
                     shutil.rmtree(call_folder, ignore_errors=True)
+                    if own and os.path.lexists(call_folder):    # the next call must not find these files
+                        with contextlib.suppress(Exception):    # the result of this call is already safe
+                            self._end_session(impl)
         last = failures[-1]["error"]
         exc = RuntimeError(last.get("message"))
         exc.error = {"code": last.get("code", "step.failed"), "message": last.get("message"),
@@ -173,6 +177,11 @@ class Executor:
             self.sessions.clear()
         if first_error is not None:
             raise first_error
+
+    def _end_session(self, impl):
+        session = self.sessions.pop(impl["machine"], None)
+        if session:
+            session.close()
 
     def _session(self, impl):
         if impl["machine"] not in self.sessions:

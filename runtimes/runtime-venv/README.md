@@ -28,4 +28,6 @@ This uses Landlock, a part of the Linux kernel. It needs no root and also covers
 CW_FILE_SANDBOX=require bin/cw run image.adjust.invert examples/landscape.png
 ```
 
+The files of a call are copied to the tool's own folder in `.cw/work` and removed after the call, so a tool never changes the original or the stored file through them. If a call is cancelled, or its files cannot be removed, the tool is stopped. The next call starts it again with a new folder and cannot read the old one.
+
 The limit covers the contents of files and lists of folders. A tool can still find out whether a path exists, and it can still write where the account can. A tool that needs another file has to take it as an input or list it in `runtime.files`. If a tool only works with `off`, look in `.cw/logs/<tool>.log` for the file it could not read.

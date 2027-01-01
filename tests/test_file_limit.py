@@ -6,6 +6,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +27,7 @@ STORE = _load("file_limit_store", "modules/store-cas-fs/src/machine.py")
 
 # Tries to read every path in `try`, itself and through a child process, and reports the input and settings it got.
 TOOL = """
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, time
 def read(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -51,6 +52,16 @@ for line in sys.stdin:
                 break
             except OSError:
                 pass
+    given = [params["inputs"]["file"]["path"], *(p for p in settings.get("extra_images", "").split(",") if p)]
+    own = os.path.dirname(os.path.dirname(params["output_dir"]))
+    report["inventory"] = sorted(name for folder, _, names in os.walk(own) for name in names)
+    if settings.get("spoil"):
+        for path in given:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("spoiled")
+    if settings.get("wait"):
+        open(os.path.join(params["output_dir"], "started"), "w").close()
+        time.sleep(60)
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "a"), "w") as f:
             f.write("temporary")
@@ -169,6 +180,55 @@ class RunningTool(unittest.TestCase):
         self.assertEqual(report["tried"][secret], "PermissionError")
         self.assertLessEqual(set(report["brought"]), {link})       # its own link may move, but still leads nowhere
         self.assertEqual(Path(secret).read_text(encoding="utf-8"), "private")
+
+    def cancel(self, path, mode, **settings):
+        """Run the tool and interrupt it, as Ctrl+C does, once it is at work."""
+        work = Path(self.store.work)
+
+        def interrupt(_session):
+            until = time.monotonic() + 30
+            while not any(work.rglob("started")):
+                self.assertLess(time.monotonic(), until, "the tool did not start")
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(RUNTIME.Session, "_reply", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_tool(path, mode, wait=True, **settings)
+
+    def test_a_cancelled_call_leaves_nothing_for_the_next_one(self):
+        for mode in ("off", "require") if RUNTIME._can_limit_reads() else ("off",):
+            with self.subTest(mode=mode):
+                photo, second, third = self.file("a.txt", "one"), self.file("b.txt", "two"), self.file("c.txt", "three")
+                limited = mode == "require"
+                self.cancel(photo, mode, extra=[second, third], **({"spoil": True} if limited else {}))
+                self.assertEqual([p for p in Path(self.store.work).rglob("*") if p.is_file()], [])
+                report = self.run_tool(photo, mode, extra=[second])
+                self.assertEqual((report["input"], report["extra"]), ("one", ["two"]))
+                if limited:
+                    self.assertEqual(report["inventory"], sorted(
+                        os.path.basename(self.store.put(path, "Any")["path"]) for path in (photo, second)))
+                self.assertEqual([Path(path).read_text(encoding="utf-8") for path in (photo, second, third)],
+                                 ["one", "two", "three"])
+                for path in (photo, second, third):
+                    self.assertEqual(Path(self.store.put(path, "Any")["path"]).read_bytes(), Path(path).read_bytes())
+            self.executor.close()
+
+    @unittest.skipUnless(RUNTIME._can_limit_reads(), "this system cannot limit what a program reads")
+    def test_files_that_cannot_be_removed_stay_out_of_reach(self):
+        photo, second = self.file("a.txt", "one"), self.file("b.txt", "two")
+        remove = EXECUTOR.shutil.rmtree
+
+        def stuck(path, *args, **kwargs):
+            if "tool-" not in str(path):
+                remove(path, *args, **kwargs)
+
+        with mock.patch.object(EXECUTOR.shutil, "rmtree", stuck):
+            first = self.run_tool(photo, "require")
+        self.assertEqual(first["input"], "one")                 # the call itself still counts
+        self.assertEqual(Path(first["input_path"]).read_text(encoding="utf-8"), "one")
+        report = self.run_tool(second, "require", **{"try": [first["input_path"]]})
+        self.assertEqual((report["input"], report["tried"][first["input_path"]]), ("two", "PermissionError"))
+        self.assertEqual(report["inventory"], [os.path.basename(report["input_path"])])
 
 
 if __name__ == "__main__":
