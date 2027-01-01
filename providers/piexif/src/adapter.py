@@ -30,12 +30,16 @@ _IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "gif"}
 _AUDIO_EXTS = {"mp3", "flac", "ogg", "m4a", "mp4", "opus", "wav", "aiff"}
 _VIDEO_EXTS = {"mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "ts"}
 
-# The ways drones and dashcams write their position into captions. Two or more decimals keep ordinary numbers out.
+# The ways drones and dashcams write their position into captions. Dialogue has numbers too, such as "home: 12.50, 14.75"
+# or "how long: 12.50", so a word that is also ordinary English needs the shape of a record around it.
 _POSITION = re.compile(rb"""(?isx)
-    \b (lat(itude)? | lon(g(t?itude)?)?) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,}    # DJI [latitude: 1.23], Yuneec Lat:1.23
-    | (GPS|HOME) \s* [(:] \s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,} \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # older DJI, Autel
+    \b (latitude | longt?itude) ["']? \s* [:=] \s* ["']? [NSEW]? \s* [-+]? \d{1,3}\.\d{2,}    # DJI [latitude: 1.23]
+    | (\b|(?<=\x00.)) lat ["']? \s* [:=] \s* ["']? [-+]? \d{1,2}\.\d{2,} [^\x00]{0,40}? \b (lon|lng|long) ["']? \s* [:=] \s* ["']? [-+]? \d{1,3}\.\d{2,}    # Yuneec
+    | GPS \s* [(:] \s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,} \s*(\xc2?\xb0)?\s* [NSEW]? \s*,\s* ([NSEW]\s*:?\s*)? [-+]?\d{1,3}\.\d{2,}    # older DJI, Autel
+    | (?-i:HOME) \s* \( \s* ([NSEW]\s*:\s*\d{1,3}\.\d{2,} | [-+]?\d{1,3}\.\d{3,}) \s*,\s* ([NSEW]\s*:\s*)? [-+]?\d{1,3}\.\d{2,}    # where it took off
     | \d{3,4}\.\d+ , [NS] , \d{3,5}\.\d+ , [EW]    # NMEA, as in $GPRMC
-    | [NS]\d{1,2}\.\d{3,} - [EW]\d{1,3}\.\d{3,}    # dashcams
+    | (?-i:[NS]) :?\s* \d{1,2}\.\d{3,} \s*(\xc2?\xb0)? [-,;\s]+ (?-i:[EW]) :?\s* \d{1,3}\.\d{3,}    # dashcams, N1.234-W1.234
+    | \d{1,2}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[NS]) [-,;\s]+ \d{1,3}\.\d{3,} \s*(\xc2?\xb0)?\s* (?-i:[EW]) \b    # 1.234 N, 1.234 W
     | [-+]\d\d\.\d{3,} [-+]\d{3}\.\d{3,}    # ISO 6709
     | \x00.(?-i:PNDM)    # Garmin, in binary after the length of the record
 """)
