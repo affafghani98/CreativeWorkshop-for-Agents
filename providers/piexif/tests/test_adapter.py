@@ -753,6 +753,81 @@ class TestPiexifAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fragments"):
             adapter._strip_metadata(drone, self.tmp.name, True, True)
 
+    def dashcam(self, name, media, top=b"", movie=b"", inside=b"", handler=b"", fragment=b""):
+        """A video with two pictures of 8 bytes. media is what the file holds after the first and after the second."""
+        def box(kind, *parts):
+            body = b"".join(parts)
+            return struct.pack(">I4s", len(body) + 8, kind) + body
+
+        def track(kind, *offsets, extra=b""):
+            table = box(b"stbl", box(b"stsz", struct.pack(">3I", 0, 8, len(offsets))), box(b"stsc", struct.pack(">5I", 0, 1, 1, 1, 1)),
+                        box(b"stco", struct.pack(f">{len(offsets) + 2}I", 0, len(offsets), *offsets)))
+            return box(b"trak", box(b"mdia", box(b"mdhd", bytes(24)), box(b"hdlr", bytes(8), kind, bytes(12)), box(b"minf", table)), extra)
+
+        path, first = os.path.join(self.tmp.name, name), 24
+        second = first + 8 + len(media[0])
+        tracks = track(b"vide", first, second, extra=inside) + (track(handler, second + 8) if handler else b"")
+        with open(path, "wb") as f:
+            f.write(box(b"ftyp", b"isom" + bytes(4)) + box(b"mdat", b"PICTURE1", media[0], b"PICTURE2", media[1]) + top
+                    + box(b"moov", box(b"mvhd", bytes(100)), movie, tracks) + fragment)
+        return path
+
+    def assert_cleaned(self, src):
+        before = Path(src).read_bytes()
+        after = Path(adapter._strip_metadata(src, self.tmp.name, True, True)[0]).read_bytes()
+        self.assertEqual(len(after), len(before))
+        self.assertIn(b"12.3456", before)
+        self.assertNotIn(b"12.3456", after)
+        for picture in (b"PICTURE1", b"PICTURE2"):
+            self.assertEqual(after.index(picture), before.index(picture))
+        return before, after
+
+    def test_strip_removes_the_position_from_the_boxes_of_dashcams(self):
+        for kind in (b"GPS ", b"gps ", b"gps0", b"udat", b"gdat", b"free", b"skip", b"wide", b"abcd"):
+            data = struct.pack(">I4s", 24, kind) + b"N12.3456W98.7654"
+            for place in ("top", "movie", "inside"):
+                for ext in ("mp4", "mov"):
+                    with self.subTest(kind=kind, place=place, ext=ext):
+                        self.assert_cleaned(self.dashcam(f"drive.{ext}", (b"", b""), **{place: data}))
+
+    def test_strip_removes_gps_blocks_between_the_pictures(self):
+        block = (struct.pack(">I", 64) + b"freeGPS N12.3456W98.7654").ljust(64, b"\0")
+        other = b"N12.3456W98.7654"  # no name, only found through the list of the camera
+        def listed(*rows):
+            return struct.pack(">I4sII", 16 + 8 * len(rows), b"gps ", 257, len(rows)) + b"".join(struct.pack(">II", *row) for row in rows)
+        for label, media, movie in (
+            ("one", (block, b""), b""), ("several in a row", (block * 3, block * 2), b""), ("without a length", (block[4:], b""), b""),
+            ("wrong length", (struct.pack(">I", 12) + block[4:], b""), b""),
+            ("with a list", (block, block), listed((32, 64), (104, 64))), ("only in the list", (other, b""), listed((32, len(other)))),
+            ("wrong list", (block, b""), listed((24, 64), (0, 64), (1 << 31, 64), (32, 0))),
+            ("incomplete list", (block, b""), listed((32, 64))[:-4].replace(b"\0\0\0\x18gps ", b"\0\0\0\x14gps ")),
+        ):
+            with self.subTest(label=label):
+                self.assert_cleaned(self.dashcam("drive.mp4", media, movie=movie))
+
+    def test_strip_finds_a_gps_block_that_crosses_two_reads(self):
+        for space in range((1 << 20) - 24, (1 << 20) - 6):
+            self.assert_cleaned(self.dashcam("drive.mp4", (bytes(space) + b"freeGPS N12.3456W98.7654", b"")))
+
+    def test_strip_keeps_sound_that_an_old_video_does_not_list(self):
+        # Old QuickTime files give uncompressed sound a size of one byte, so most of it looks unused.
+        src = self.dashcam("old.mov", (b"SOUND" * 9, b"SOUND" * 9))
+        stripped, _, _ = adapter._strip_metadata(src, self.tmp.name, True, True)
+        self.assertEqual(Path(stripped).read_bytes(), Path(src).read_bytes())
+
+    def test_strip_removes_the_data_tracks_of_cameras(self):
+        for handler in (b"meta", b"camm", b"data", b"ctbx"):
+            with self.subTest(handler=handler):
+                self.assert_cleaned(self.dashcam("drive.mp4", (b"", b"N12.3456"), handler=handler))
+
+    def test_strip_refuses_gps_blocks_it_cannot_separate(self):
+        block = struct.pack(">I", 64) + b"freeGPS N12.3456W98.7654"
+        inside = self.dashcam("inside.mp4", (b"", b"freeGPS "), handler=b"soun")
+        fragment = self.dashcam("fragment.mp4", (block, b""), fragment=struct.pack(">I4s", 8, b"moof"))
+        for src, reason in ((inside, "picture or sound"), (fragment, "fragments")):
+            with self.subTest(src=src), self.assertRaisesRegex(ValueError, reason):
+                adapter._strip_metadata(src, self.tmp.name, True, True)
+
     def test_strip_refuses_videos_it_cannot_clean(self):
         broken = os.path.join(self.tmp.name, "broken.mp4")
         with open(broken, "wb") as f:

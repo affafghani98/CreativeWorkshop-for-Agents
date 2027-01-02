@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removing metadata from a dashcam video removes the GPS track of the drive, which cameras such as Novatek, Viofo, Nextbase and 70mai keep outside the usual places. It stayed in the file before, without a warning.
 - Removing metadata from a drone or dashcam video removes captions that record where it was filmed. The position stayed in the file before, without a warning. Ordinary subtitles stay.
 - Checking Content Credentials says when they are no longer valid, for example because the file was changed after it was signed. Before, such a file got the same status as an untouched one. The report also names the signer.
 - The name you give in `claim_by` is now saved in the Content Credentials. It used to be left out.

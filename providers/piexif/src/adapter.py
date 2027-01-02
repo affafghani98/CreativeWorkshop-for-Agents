@@ -1,5 +1,6 @@
 """Read image, audio, video and PDF metadata, and edit supported tags."""
 import base64
+import bisect
 import heapq
 import json
 import os
@@ -48,6 +49,14 @@ _POSITION = re.compile(rb"""(?isx)
     | [-+]\d\d\.\d{3,} [-+]\d{3}\.\d{3,}    # ISO 6709
     | \x00.(?-i:PNDM)    # Garmin, in binary after the length of the record
 """)
+
+
+# What a player needs directly in the file, in the movie and in a track. Dashcams add boxes of their own for the position.
+_NEEDED_BOXES = {
+    b"": {b"ftyp", b"styp", b"moov", b"moof", b"mdat", b"mfra", b"sidx", b"ssix", b"pdin", b"pssh"},
+    b"moov": {b"mvhd", b"trak", b"mvex", b"iods", b"pssh", b"cmov", b"rmra", b"clip", b"ctab", b"prfl"},
+    b"trak": {b"tkhd", b"mdia", b"edts", b"tref", b"trgr", b"tapt", b"clip", b"matt", b"load", b"imap", b"txas"},
+}
 
 
 def _json_safe(val):
@@ -303,10 +312,49 @@ def _has_position(f, ranges):
     return False
 
 
+def _blank_gps_blocks(f, media, tracks, listed, fragmented):
+    """Blank the blocks that dashcams write between the picture and the sound."""
+    blocks = {}
+    for start, end in media:
+        f.seek(start)
+        tail = b""
+        while start < end and (data := f.read(min(1 << 20, end - start))):
+            data = tail + data
+            start += len(data) - len(tail)
+            for hit in re.finditer(rb"freeGPS ", data):
+                blocks[start - len(data) + hit.start()] = end
+            tail = data[-7:]  # the name can cross two reads
+    for at, size in listed:
+        for start, end in media:
+            if size and start <= at < end:
+                blocks.setdefault(at, min(at + size, end))
+    if not blocks:
+        return
+    if fragmented:
+        raise ValueError("this video records its location in fragments, which cannot be removed; convert it first")
+    chunks = []
+    for track in tracks:
+        if b"stsz" not in track or _table(f, track[b"stsz"], "I", sizes=True)[1]:  # an empty track has no chunks
+            chunks += _chunks(f, track)
+    chunks.sort()
+    done = 0
+    for at, end in sorted(blocks.items()):
+        i = bisect.bisect(chunks, (at, float("inf")))
+        if i and at < chunks[i - 1][1]:
+            f.seek(at)
+            if f.read(8) == b"freeGPS ":
+                raise ValueError("this video records its location inside the picture or sound, so it cannot be removed safely")
+            continue  # a wrong entry in the camera's list
+        if i < len(chunks):
+            end = min(end, chunks[i][0])
+        _blank(f, max(at, done), end)
+        done = max(done, end)
+
+
 def _strip_mp4(path):
     """Blank metadata in place. Offsets to the picture and sound stay valid. Return what the user should know."""
     with open(path, "r+b") as f:
-        found, tracks, media = set(), [], []
+        found, tracks, media, listed = set(), [], [], []
         containers = {b"moov": b"", b"trak": b"moov", b"mdia": b"trak", b"minf": b"mdia", b"stbl": b"minf"}
 
         def visit(start, end, parent, track):
@@ -314,7 +362,12 @@ def _strip_mp4(path):
                 found.add(kind)
                 if kind == b"mdat" and not parent:
                     media.append((body, stop))
-                elif kind in (b"udta", b"meta") or (kind == b"uuid" and parent in (b"", b"moov", b"trak")):
+                elif kind in (b"free", b"skip", b"wide"):  # padding, where some cameras keep data
+                    _blank(f, body, stop)
+                elif kind in (b"udta", b"meta") or kind not in _NEEDED_BOXES.get(parent, (kind,)):
+                    if kind == b"gps " and parent == b"moov":  # where a Novatek camera put its blocks
+                        f.seek(body + 8)
+                        listed.extend(struct.iter_unpack(">II", f.read((stop - body - 8) // 8 * 8 if stop - body > 8 else 0)))
                     f.seek(at + 4)
                     f.write(b"free")
                     _blank(f, body, stop)
@@ -357,7 +410,7 @@ def _strip_mp4(path):
                     pass
             return _has_position(f, media)
 
-        data_tracks = [t for t in tracks if t["handler"] in (b"meta", b"mdta")]
+        data_tracks = [t for t in tracks if t["handler"] in (b"meta", b"mdta", b"camm", b"data", b"ctbx")]
         captions = [t for t in tracks if t["handler"] in (b"sbtl", b"text", b"subt") and records_position(t)]
         data_tracks += captions
         if data_tracks:
@@ -372,6 +425,7 @@ def _strip_mp4(path):
                 f.seek(at + 4)
                 f.write(b"free")
                 _blank(f, body, stop)
+        _blank_gps_blocks(f, media, tracks, listed, fragmented)
     return ["The captions recorded where the video was filmed, so they were removed."] if captions else []
 
 
